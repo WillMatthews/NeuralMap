@@ -1,57 +1,56 @@
-# Model Configuration
-model:
-  # Neural field architecture with Fourier features
-  hidden_dim: 256
-  num_mlp_layers: 8  # Number of MLP layers in coordinate network
-  num_frequencies: 10  # Number of frequency bands for Fourier encoding
-  dropout: 0.1
-  num_attention_blocks: 2  # Number of attention blocks in U-Net decoder
-  # Legacy parameters (for backward compatibility)
-  num_layers: 8  # Alias for num_mlp_layers
-  num_heads: 8  # Used in attention blocks
-  use_positional_encoding: true  # Now uses Fourier features instead
-  positional_encoding_dim: 128  # Not used with Fourier features
+# Neural Map Codec & Atlas Configuration
+#
+# Size tier guide (for 99,559 active tiles across zooms 0-9):
+#   ~215 MB ("Large", default): latent_spatial=32, latent_channels=4, quant_bits=4  (2,048 B/active tile)
+#   ~112 MB ("Medium"):         latent_spatial=32, latent_channels=2, quant_bits=4  (1,024 B/active tile)
+#   ~ 60 MB ("Small"):          latent_spatial=16, latent_channels=4, quant_bits=4  (  512 B/active tile)
+#   ~ 34 MB ("Tiny"):           latent_spatial=16, latent_channels=2, quant_bits=4  (  256 B/active tile)
 
-# Training Configuration
+model:
+  latent_spatial: 32       # Spatial latent grid per tile (32 -> 8x downsampling from 256)
+  latent_channels: 4       # Latent channels per spatial cell
+  quant_bits: 4            # FSQ bit-width per value (2, 4, or 8)
+  base_channels: 32        # Base CNN width (progresses 32 -> 64 -> 128 -> 256)
+  blocks_per_stage: 3      # Residual blocks per stage (final 256x256 stage uses 1 for speed/VRAM)
+  zoom_dim: 64             # FiLM zoom-conditioning embedding dimension
+
 training:
-  batch_size: 32
-  num_epochs: 100
-  learning_rate: 1e-4
-  weight_decay: 1e-5
-  save_interval: 10  # Save checkpoint every N epochs
-  log_interval: 100  # Log metrics every N batches
-  # Hierarchical training: train zoom levels progressively
-  # Each level trains 4x more epochs than the next level
-  hierarchical_training: true
-  base_epochs_per_zoom: 5  # Base epochs for highest zoom level
-  # Epochs will be: base_epochs_per_zoom * (4 ^ (max_zoom - current_zoom))
-  # Example with max_zoom=9, base_epochs=5:
-  #   zoom 0 only: 5 * 4^9 = 1,310,720 epochs
-  #   zoom 0-1:    5 * 4^8 = 327,680 epochs
-  #   zoom 0-2:    5 * 4^7 = 81,920 epochs
-  #   ...
-  #   zoom 0-9:    5 * 4^0 = 5 epochs
-  
-# Data Configuration
+  batch_size: 12           # Fits comfortably in 8 GB VRAM (RTX 2060 Super) with fp16 AMP
+  grad_accum: 1            # Effective batch size = batch_size * grad_accum
+  total_steps: 4000        # 48,000 tile views (~18-20 min on RTX 2060 Super)
+  learning_rate: 5.0e-4
+  min_lr: 2.0e-5
+  warmup_steps: 200
+  weight_decay: 1.0e-4
+  ema_decay: 0.995
+  complexity_alpha: 0.5    # Upweight detailed city/road/text tiles over sparse coastlines
+  val_per_zoom: 100        # Held-out validation tiles per zoom (z5-z9)
+  val_interval: 500
+  log_interval: 50
+  num_workers: 6
+
+  loss:
+    l1_weight: 1.0
+    mse_weight: 0.5
+    ssim_weight: 0.2
+    grad_weight: 0.25
+    border_weight: 0.1
+
 data:
   min_zoom: 0
   max_zoom: 9
-  tile_size: 256  # Can be changed to 512
-  num_tiles_per_zoom: 1000  # Number of random tiles to download per zoom level
-  cache_dir: data/cache
+  tile_size: 256
   tiles_dir: data/tiles
-  
-# Region Configuration
+  manifest_path: data/manifest.pt
+
 region:
-  # Full globe coverage
   min_lat: -90.0
   max_lat: 90.0
   min_lon: -180.0
   max_lon: 180.0
 
-# Paths
 paths:
   models_dir: models
+  atlas_path: models/map_atlas.pt
   logs_dir: logs
-  data_dir: data
-  runs_dir: runs  # Directory for run metadata (JSON files) - committed to git
+  runs_dir: runs

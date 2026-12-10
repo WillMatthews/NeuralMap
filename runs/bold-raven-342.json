@@ -1,0 +1,66 @@
+{
+  "run_id": "bold-raven-342",
+  "timestamp": "2026-12-10T03:25:38.786627",
+  "git": {
+    "commit_hash": "4bb5cf04bd17abe1c4ffbd0f865fd013c4342c6f",
+    "branch": "main",
+    "is_dirty": true
+  },
+  "config": {
+    "model": {
+      "latent_spatial": 32,
+      "latent_channels": 4,
+      "quant_bits": 4,
+      "base_channels": 32,
+      "blocks_per_stage": 3,
+      "zoom_dim": 64
+    },
+    "training": {
+      "batch_size": 12,
+      "grad_accum": 1,
+      "total_steps": 4000,
+      "learning_rate": 0.0005,
+      "min_lr": 2e-05,
+      "warmup_steps": 200,
+      "weight_decay": 0.0001,
+      "ema_decay": 0.995,
+      "complexity_alpha": 0.5,
+      "val_per_zoom": 100,
+      "val_interval": 500,
+      "log_interval": 50,
+      "num_workers": 6,
+      "loss": {
+        "l1_weight": 1.0,
+        "mse_weight": 0.5,
+        "ssim_weight": 0.2,
+        "grad_weight": 0.25,
+        "border_weight": 0.1
+      }
+    },
+    "data": {
+      "min_zoom": 0,
+      "max_zoom": 9,
+      "tile_size": 256,
+      "tiles_dir": "data/tiles",
+      "manifest_path": "data/manifest.pt"
+    },
+    "region": {
+      "min_lat": -90.0,
+      "max_lat": 90.0,
+      "min_lon": -180.0,
+      "max_lon": 180.0
+    },
+    "paths": {
+      "models_dir": "models",
+      "atlas_path": "models/map_atlas.pt",
+      "logs_dir": "logs",
+      "runs_dir": "runs"
+    }
+  },
+  "device": "cuda",
+  "total_steps": 4000,
+  "est_atlas_mb": 212.5,
+  "bytes_per_active_tile": 2048,
+  "encoder_params": 5805892,
+  "decoder_params": 3600163
+}

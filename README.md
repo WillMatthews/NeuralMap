@@ -1,145 +1,87 @@
-# Map Compression Model
+# Mappy — Neural Map Compression Model
 
-An experimental project to compress world map data into a small neural network model. Instead of loading and rendering traditional map tiles, this model can generate map tiles on-the-fly by querying coordinates (latitude, longitude, zoom level).
+Compresses the entire OpenStreetMap world map (zooms 0–9, **349,525 tiles / 68.7 GB raw RGB / 891 MB PNGs**) into a single self-contained PyTorch model (`models/map_atlas.pt`) that decodes map tiles on the fly in ~6 ms/tile.
 
-## Overview
+## Architecture (`NeuralMapAtlas`)
 
-This project uses a coordinate-based transformer model that learns to map geographic coordinates directly to RGB map tiles. The model is trained on OpenStreetMap tiles and can generate map tiles in real-time.
+Instead of a single coordinate MLP trying to memorize 22.9 billion pixels, Mappy uses a **Finite Scalar Quantized (FSQ) Spatial Autoencoder**:
 
-## Features
+1. **Manifest & Solid-Tile Deduplication** ([src/manifest.py](src/manifest.py)): Indexes all 349,525 tiles in quadtree order (`tile_index`: 1.4 MB). Exact single-color ocean/ice/land tiles (71.5% of the planet) resolve in <0.1 ms via a 5-color palette; the remaining **99,559 active tiles** are neurally encoded.
+2. **FSQ Spatial Autoencoder** ([src/model.py](src/model.py)):
+   - `MapEncoder` compresses each `256×256×3` tile (conditioned on zoom `z` via FiLM) into a `4×32×32` spatial latent quantized to **4-bit FSQ** (16 levels, packed 2 values/byte = **2,048 bytes per active tile**).
+   - `MapDecoder` (3.6M params, **7.2 MB in fp16**) uses ICNR-initialized `PixelShuffle` upsampling + residual blocks + 7×7 ConvNeXt bottleneck blocks to reconstruct crisp `256×256` RGB tiles without checkerboard artifacts.
+   - Trained with composite **L1 + MSE + Gaussian SSIM + Multi-Scale Gradient L1 + Border L1** loss ([src/losses.py](src/losses.py)) + EMA weights + zoom/complexity-balanced sampling.
+3. **Self-Contained Deployment Atlas** (`models/map_atlas.pt`): Packages the fp16 `MapDecoder`, quadtree index, solid palette, and packed `uint8` latents into a single `.pt` file.
 
-- **Coordinate-based MLP with Transformers**: Uses advanced transformer architecture to learn the mapping from lat/lon/zoom to map tiles
-- **Real-time tile generation**: Generate map tiles on-demand without storing large tile databases
-- **Configurable training**: Support for different zoom levels (0-10+) and tile sizes (256x256, 512x512)
-- **Web visualization**: Compare generated tiles side-by-side with OpenStreetMap reference tiles
-- **TensorBoard integration**: Monitor training progress with detailed metrics
+## Measured Results (RTX 2060 Super, 8 GB VRAM)
 
-## Requirements
+| Metric | Result |
+|---|---|
+| **Full-globe atlas size (z0–z9)** | **212.5 MB** (Decoder 7.2 MB + Latents 203.9 MB + Index 1.4 MB) |
+| **Compression ratio** | **323×** vs raw RGB (68.7 GB), **4.2×** vs PNGs (891 MB) |
+| **Active-tile Mean PSNR / SSIM** | **37.41 dB** / **0.9486** (z0–z3: 37.8–41.2 dB / 0.975–0.984) |
+| **Decode latency (GPU, fp16)** | **5.9 ms / tile** (~168 tiles/sec) |
+| **Training time (4,000 steps)** | ~24 minutes on RTX 2060 Super |
 
-- Python 3.12+
-- [uv](https://github.com/astral-sh/uv) (Python package manager)
-- PyTorch 2.0+
-- CUDA-capable GPU (recommended, tested on RTX 2060 Super)
-- ~8GB VRAM for training
+## Quick Start
 
-## Setup
+Requires Python 3.12+, [uv](https://github.com/astral-sh/uv), and [Task](https://taskfile.dev/) (optional).
 
-1. Install `uv` if you haven't already:
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-2. Install dependencies and set up the project:
-```bash
+# 1. Install dependencies
 task setup
-```
 
-Or manually:
-```bash
-uv sync
-mkdir -p data/tiles data/cache models logs
-```
-
-All Python commands should be run through `uv`:
-```bash
-uv run python scripts/train.py
-```
-
-Or use the task runner (which uses `uv` under the hood):
-```bash
-task train
-```
-
-2. Configure the project by editing `config.yaml`:
-   - Set your training region (lat/lon bounds)
-   - Adjust model architecture parameters
-   - Configure training hyperparameters
-
-## Usage
-
-### 1. Download Training Data
-
-Download OpenStreetMap tiles for your region:
-```bash
+# 2. Download OSM tiles (if not already present in data/tiles/)
 task download
-```
 
-This will download tiles based on the region and zoom levels specified in `config.yaml`.
+# 3. Build tile manifest (data/manifest.pt)
+task manifest
 
-### 2. Train the Model
-
-Start training:
-```bash
+# 4. Train autoencoder on GPU
 task train
-```
 
-Training progress will be logged to TensorBoard. View it with:
-```bash
-task tensorboard
-```
+# 5. Encode full globe into models/map_atlas.pt
+task encode
 
-Then open http://localhost:6006 in your browser.
+# 6. Evaluate metrics & save side-by-side PNG strips in models/eval/
+task evaluate
 
-### 3. Serve and Visualize
-
-Start the web server to visualize generated tiles:
-```bash
+# 7. Launch interactive side-by-side map viewer at http://localhost:5000
 task serve
 ```
 
-Open http://localhost:5000 in your browser to see a side-by-side comparison of:
-- Left: OpenStreetMap reference tiles
-- Right: Model-generated tiles
+## Scaling Model Size Down
 
-You can pan and zoom around the map to see how well the model generalizes.
+Edit the `model:` section in [config.yaml](config.yaml) and re-run `task train && task encode`:
+
+| Tier | Config (`latent_spatial`, `latent_channels`, `quant_bits`) | Bytes / Active Tile | Approx. Globe Atlas Size |
+|---|---|---|---|
+| **Large (default)** | `32, 4, 4` | 2,048 B | ~213 MB |
+| **Medium** | `32, 2, 4` | 1,024 B | ~110 MB |
+| **Small** | `16, 4, 4` | 512 B | ~60 MB |
+| **Tiny** | `16, 2, 4` | 256 B | ~34 MB |
 
 ## Project Structure
 
 ```
 mappy/
+├── config.yaml                # Model, training, and data configuration
+├── Taskfile.yml               # Task runner commands
 ├── src/
-│   ├── model.py          # Coordinate-based transformer model
-│   ├── dataset.py        # PyTorch dataset for map tiles
-│   └── data_utils.py     # Utilities for downloading/processing tiles
-├── scripts/
-│   ├── download_tiles.py # Download OSM tiles
-│   ├── train.py          # Training script
-│   └── serve.py          # Web server for visualization
-├── config.yaml           # Configuration file
-├── Taskfile.yml          # Task runner configuration
-└── requirements.txt      # Python dependencies
+│   ├── manifest.py            # Quadtree tile scanner & solid-tile deduplication
+│   ├── dataset.py             # Fast tile-level dataset & balanced sampler
+│   ├── model.py               # FSQQuantizer, MapAutoencoder, NeuralMapAtlas
+│   ├── losses.py              # L1 + MSE + SSIM + multi-scale gradient + border loss
+│   ├── data_utils.py          # OSM tile coordinate helpers
+│   └── run_utils.py           # Experiment run IDs & JSON metadata
+└── scripts/
+    ├── download_tiles.py      # Download OSM tiles directly into data/tiles/
+    ├── train.py               # GPU training loop with AMP, EMA, TensorBoard
+    ├── encode_atlas.py        # Encode globe into single models/map_atlas.pt
+    ├── evaluate.py            # Per-zoom metrics & side-by-side comparison PNGs
+    └── serve.py               # Synced side-by-side Leaflet web viewer
 ```
-
-## Configuration
-
-Edit `config.yaml` to customize:
-
-- **Model architecture**: Hidden dimensions, number of layers, attention heads
-- **Training**: Batch size, learning rate, number of epochs
-- **Data**: Zoom levels, tile size, number of tiles per zoom
-- **Region**: Bounding box for training data (start small for faster iteration)
-
-## Model Architecture
-
-The model uses:
-- **Input**: Normalized (lat, lon, zoom) coordinates
-- **Positional Encoding**: Sinusoidal encoding for coordinate features
-- **Transformer Encoder**: Multi-head self-attention layers
-- **Spatial Decoder**: CNN-based upsampling to generate RGB tiles
-
-## Performance Targets
-
-- Model size: 100s of MB
-- Inference: Real-time tile generation
-- Quality: Visually similar to reference OSM tiles
-
-## Notes
-
-- This is an experimental project - results may vary
-- Start with a small region for faster iteration
-- The model learns the style and features of the training region
-- Higher zoom levels require more training data and model capacity
 
 ## License
 
-This project uses OpenStreetMap tiles, which are licensed under ODbL. Please respect OSM's usage policy when downloading tiles.
+Training tiles come from OpenStreetMap (ODbL). Please respect OSM's tile usage policy when downloading.

@@ -2,9 +2,6 @@ version: '3'
 
 vars:
   PYTHON: uv run python
-  DATA_DIR: data
-  MODELS_DIR: models
-  LOGS_DIR: logs
 
 tasks:
   default:
@@ -13,31 +10,42 @@ tasks:
       - task --list
 
   setup:
-    desc: Set up the project (install dependencies, create directories)
+    desc: Install dependencies and create directories
     cmds:
-      - |
-        echo "Creating directories..."
-        mkdir -p {{.DATA_DIR}}/tiles {{.DATA_DIR}}/cache {{.MODELS_DIR}} {{.LOGS_DIR}}
-      - |
-        echo "Installing dependencies..."
-        uv sync
+      - mkdir -p data/tiles models logs runs
+      - uv sync
 
   download:
-    desc: Download OSM tiles for training
+    desc: Download OSM tiles directly into data/tiles
     cmds:
       - "{{.PYTHON}} scripts/download_tiles.py"
 
+  manifest:
+    desc: Scan data/tiles and build data/manifest.pt
+    cmds:
+      - "{{.PYTHON}} -c \"from src.manifest import build_manifest; build_manifest('data/tiles', 'data/manifest.pt')\""
+
   train:
-    desc: Train the map compression model
+    desc: Train the Neural Map Autoencoder on GPU
     cmds:
       - "{{.PYTHON}} scripts/train.py"
 
+  encode:
+    desc: Encode the full globe (z0-z9) into models/map_atlas.pt
+    cmds:
+      - "{{.PYTHON}} scripts/encode_atlas.py"
+
+  evaluate:
+    desc: Evaluate models/map_atlas.pt and generate visual comparisons
+    cmds:
+      - "{{.PYTHON}} scripts/evaluate.py"
+
   serve:
-    desc: Start the web server for tile visualization
+    desc: Start the side-by-side comparison web viewer (http://localhost:5000)
     cmds:
       - "{{.PYTHON}} scripts/serve.py"
 
   tensorboard:
-    desc: Launch TensorBoard to view training metrics
+    desc: Launch TensorBoard to monitor training
     cmds:
-      - uv run tensorboard --logdir {{.LOGS_DIR}}
+      - uv run tensorboard --logdir logs
